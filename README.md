@@ -2,7 +2,7 @@
 
 VibeSec is an open-source **security triage and remediation-handoff tool for AI-assisted software development**.
 
-Its primary job is no longer to compete with mature SAST engines. Instead, VibeSec ingests findings from established scanners, reduces the output to a short prioritised list, and produces copy-ready remediation prompts for coding agents such as Codex, Claude Code, Copilot, Cursor and Windsurf.
+Its primary job is no longer to compete with mature SAST engines. Instead, VibeSec ingests findings from established scanners, produces a short prioritised view while retaining all findings in JSON, and produces copy-ready remediation prompts for coding agents such as Codex, Claude Code, Copilot, Cursor and Windsurf.
 
 > **Problem:** security scanners can produce more findings than a fast-moving developer can reasonably interpret before merge.
 >
@@ -10,9 +10,9 @@ Its primary job is no longer to compete with mature SAST engines. Instead, VibeS
 
 ## Current status
 
-**POC / v0.2.**
+**POC / v0.3.** [CI results](https://github.com/leongxudong/VibeSec/actions/workflows/ci.yml).
 
-The useful path in v0.2 is `vibesec triage`. It currently understands:
+The useful path in v0.3 is `vibesec triage`. It currently understands:
 
 - SARIF (for example CodeQL and other SARIF-producing tools)
 - Semgrep JSON
@@ -80,8 +80,34 @@ Each prioritised finding includes:
 2. source scanner and rule identifier
 3. file and line where available
 4. scanner message/evidence
-5. number of corroborating duplicate occurrences
+5. number of matching occurrences (not independent corroboration)
 6. a copy-ready coding-agent prompt that explicitly tells the agent to validate applicability, preserve existing controls, make the smallest safe change, and add tests
+
+## Reproducible verification lab
+
+Install the pinned Semgrep release and run:
+
+```bash
+pip install -e . semgrep==1.190.0
+python scripts/validate_semgrep_lab.py
+```
+
+The lab scans two small original Python fixtures without executing them. It requires
+one high-severity shell-execution finding before the fix and zero after the fix,
+with corresponding VibeSec exit codes of 3 and 0. CI uploads the reports and
+evidence with the commit and hashes. This tests one real Semgrep rule; it does
+not establish broad SAST coverage or validate live Trivy, CodeQL or DAST.
+
+For a CI policy gate:
+
+```bash
+vibesec triage semgrep.json --out reports --fail-on high
+```
+
+Exit codes: 0 = successful ingestion (and no threshold breach if specified);
+1 = invalid or failed report; 3 = threshold met, with reports written.
+Unknown severity requires separate review. The Markdown limit never truncates
+the JSON findings or the policy gate.
 
 ## Why use established scanners underneath?
 
@@ -115,16 +141,17 @@ It also detects a few existing controls such as rate limiting, JWT validation lo
 
 VibeSec triage reads scanner report files only. The legacy scan path reads source files but does not install target dependencies, execute target code, start containers or attack deployed endpoints.
 
+Known secret-finding descriptions and raw matches are withheld; arbitrary scanner messages and file paths can still be sensitive. Review reports before sharing or sending them to a coding agent.
+
 A scanner finding is still a **hypothesis**, not proof of exploitability. VibeSec's generated coding-agent prompts therefore instruct the agent to validate the finding before changing code.
 
 ## Roadmap
 
 The next useful increments are:
 
-- GitHub Actions example that runs established scanners and then VibeSec triage on a pull request
-- stronger cross-scanner correlation beyond exact file/title deduplication
+- validated cross-scanner correlation (currently scoped to scanner/rule/location/component identity)
 - suppression/baseline support for accepted findings
-- verification reports comparing pre-fix and post-fix scanner output
+- verification reports for arbitrary pre-fix and post-fix scanner output
 - compact PR comment output rather than a long standalone report
 
 ## Responsible use

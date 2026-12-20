@@ -1,0 +1,6 @@
+rules:
+  - id: vibesec-lab-shell-execution
+    languages: [python]
+    severity: ERROR
+    message: Avoid shell execution; pass arguments directly.
+    pattern: subprocess.run(..., shell=True)

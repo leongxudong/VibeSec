@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 
 from vibesec.scanner import materialize_target, scan_path, write_reports
-from vibesec.triage import triage, write_triage
+from vibesec.triage import SEVERITY_ORDER, all_triage, write_triage
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -22,6 +22,8 @@ def build_parser() -> argparse.ArgumentParser:
     tri.add_argument("inputs", nargs="+", help="Semgrep JSON, SARIF, Trivy JSON, or VibeSec JSON files")
     tri.add_argument("--out", default="./reports", help="Report output directory")
     tri.add_argument("--limit", type=int, default=10, help="Maximum prioritised findings to show")
+    tri.add_argument("--fail-on", choices=("critical", "high", "medium", "low", "info", "unknown"),
+                     help="Exit 3 if any finding meets the severity threshold (after writing reports)")
     return parser
 
 
@@ -34,11 +36,16 @@ def main() -> int:
             missing = [str(x) for x in paths if not x.is_file()]
             if missing:
                 raise ValueError(f"Input file(s) not found: {', '.join(missing)}")
-            findings = triage(paths, max(1, args.limit))
-            md, js = write_triage(findings, Path(args.out), len(paths))
-            print(f"VibeSec triage complete: {len(findings)} prioritised finding(s)")
+            if args.limit < 1:
+                raise ValueError("--limit must be positive")
+            findings = all_triage(paths)
+            md, js = write_triage(findings, Path(args.out), len(paths), args.limit)
+            print(f"VibeSec triage complete: {len(findings)} unique finding(s); {min(len(findings), args.limit)} shown in Markdown")
             print(f"Markdown report: {md}")
             print(f"JSON report:     {js}")
+            if args.fail_on and any(SEVERITY_ORDER[f.severity] <= SEVERITY_ORDER[args.fail_on] for f in findings):
+                print(f"VibeSec policy threshold reached: {args.fail_on}")
+                return 3
             return 0
         except (ValueError, OSError) as exc:
             print(f"VibeSec error: {exc}")

@@ -9,3 +9,6 @@ build/
 *.egg-info/
 .DS_Store
 .env
+
+lab-evidence/
+dast-results/

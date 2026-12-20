@@ -52,18 +52,25 @@ class ScanResult:
 
 
 def _iter_files(root: Path) -> Iterable[Path]:
-    for path in root.rglob("*"):
-        if not path.is_file():
-            continue
-        if any(part in SKIP_DIRS for part in path.parts):
-            continue
-        if path.name.startswith(".env") or path.suffix.lower() in TEXT_EXTENSIONS or path.name in {"Dockerfile", "requirements.txt", "package-lock.json"}:
-            yield path
+    # Never read symlinked files or descend through symlinked directories.
+    import os
+    for folder, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not (Path(folder) / d).is_symlink())
+        for name in sorted(files):
+            path = Path(folder) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            if path.name.startswith(".env") or path.suffix.lower() in TEXT_EXTENSIONS or path.name in {"Dockerfile", "requirements.txt", "package-lock.json"}:
+                yield path
 
 
 def _read(path: Path) -> str:
     try:
-        return path.read_text(encoding="utf-8", errors="ignore")
+        if path.is_symlink():
+            return ""
+        with path.open("rb") as stream:
+            raw = stream.read(1024 * 1024 + 1)
+        return raw.decode("utf-8", errors="ignore") if len(raw) <= 1024 * 1024 else ""
     except OSError:
         return ""
 
@@ -104,10 +111,11 @@ def _add_pattern_finding(result: ScanResult, root: Path, path: Path, text: str, 
 
 def detect_stack(root: Path) -> list[str]:
     stack: set[str] = set()
-    names = {p.name for p in root.rglob("*") if p.is_file()}
+    files = list(_iter_files(root))
+    names = {p.name for p in files}
     if "package.json" in names:
         stack.add("Node.js")
-        package_files = list(root.rglob("package.json"))
+        package_files = [p for p in files if p.name == "package.json"]
         content = "\n".join(_read(x) for x in package_files)
         if '"next"' in content:
             stack.add("Next.js")
@@ -115,14 +123,14 @@ def detect_stack(root: Path) -> list[str]:
             stack.add("React")
         if "supabase" in content.lower():
             stack.add("Supabase")
-    py = "\n".join(_read(x) for x in [*root.rglob("pyproject.toml"), *root.rglob("requirements.txt")])
+    py = "\n".join(_read(x) for x in [p for p in files if p.name in {"pyproject.toml", "requirements.txt"}])
     if py:
         stack.add("Python")
-    if "fastapi" in py.lower() or any("from fastapi" in _read(x) for x in root.rglob("*.py")):
+    if "fastapi" in py.lower() or any("from fastapi" in _read(x) for x in files if x.suffix == ".py"):
         stack.add("FastAPI")
-    if any(p.name.startswith("Dockerfile") for p in root.rglob("*")) or "docker-compose.yml" in names:
+    if any(p.name.startswith("Dockerfile") for p in files) or "docker-compose.yml" in names:
         stack.add("Docker")
-    all_text = "\n".join(_read(x) for x in list(_iter_files(root))[:500])
+    all_text = "\n".join(_read(x) for x in files[:500])
     if "supabase" in all_text.lower():
         stack.add("Supabase")
     if "vercel" in all_text.lower():
@@ -132,6 +140,8 @@ def detect_stack(root: Path) -> list[str]:
 
 def scan_path(root: Path, target_label: str | None = None) -> ScanResult:
     root = root.resolve()
+    if not root.is_dir():
+        raise ValueError("Local scan target must be a directory")
     result = ScanResult(target=target_label or str(root), stack=detect_stack(root))
 
     seen_controls: set[str] = set()
@@ -225,9 +235,13 @@ def materialize_target(target: str) -> tuple[Path, tempfile.TemporaryDirectory[s
     path = Path(target)
     if path.exists():
         return path, None
-    if target.startswith("https://github.com/"):
+    if re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?", target):
         temp = tempfile.TemporaryDirectory(prefix="vibesec-")
-        subprocess.run(["git", "clone", "--depth", "1", target, temp.name], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            subprocess.run(["git", "clone", "--depth", "1", "--", target, temp.name], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120)
+        except (subprocess.SubprocessError, OSError) as exc:
+            temp.cleanup()
+            raise RuntimeError("Git clone failed") from exc
         return Path(temp.name), temp
     raise ValueError("Target must be an existing local path or a public GitHub HTTPS repository URL")
 

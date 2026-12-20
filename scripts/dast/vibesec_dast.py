@@ -87,7 +87,7 @@ def build_report(target,out):
     try: state=json.loads((out/'scan-state.json').read_text())
     except Exception: pass
     engines=['httpx','Nuclei']+(['OWASP ZAP'] if (out/'zap.json').exists() else [])
-    partial=state.get('nuclei_exit_code')==124 or not (out/'zap.json').exists()
+    partial=state.get('httpx_exit_code') != 0 or state.get('nuclei_exit_code') != 0 or state.get('zap_exit_code') != 0 or not (out/'zap.json').exists()
     report={'schema_version':'0.4','target':target,'status':'PARTIAL' if partial else 'COMPLETE','engines':engines,'summary':counts(findings),'findings':findings,'tool_status':state}
     (out/'vibesec-dast-report.json').write_text(json.dumps(report,indent=2))
     (out/'vibesec-dast-summary.md').write_text(md(report))
@@ -98,7 +98,7 @@ def main():
     p=argparse.ArgumentParser(); p.add_argument('--target',required=True); p.add_argument('--output',default='dast-results'); p.add_argument('--time-budget',type=int,default=240); p.add_argument('--report-only',action='store_true'); a=p.parse_args()
     target=validate_target(a.target.strip()); out=Path(a.output); out.mkdir(parents=True,exist_ok=True)
     if not a.report_only:
-        hrc=run(['httpx','-u',target,'-json','-silent','-status-code','-title','-tech-detect','-server','-follow-redirects','-timeout','10'],out/'httpx.jsonl',60)
+        hrc=run(['httpx','-u',target,'-json','-silent','-status-code','-title','-tech-detect','-server','-timeout','10'],out/'httpx.jsonl',60)
         nrc=run(['nuclei','-u',target,'-jsonl','-silent','-severity','low,medium,high,critical','-exclude-tags','dos,bruteforce','-rate-limit','15','-bulk-size','8','-timeout','8','-retries','0'],out/'nuclei.jsonl',a.time_budget)
         (out/'scan-state.json').write_text(json.dumps({'httpx_exit_code':hrc,'nuclei_exit_code':nrc,'nuclei_timed_out':nrc==124},indent=2))
     build_report(target,out)

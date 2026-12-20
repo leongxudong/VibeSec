@@ -6,11 +6,9 @@ on:
       target:
         description: Authorised HTTP or HTTPS target
         required: true
-        default: https://example.com
       authorisation:
         description: Type I AM AUTHORIZED
         required: true
-        default: I AM AUTHORIZED
 
 permissions:
   contents: read
@@ -19,18 +17,23 @@ jobs:
   dast:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      DAST_TARGET: ${{ inputs.target }}
+      DAST_AUTHORIZATION: ${{ inputs.authorisation }}
 
     steps:
       - name: Verify authorisation confirmation
         shell: bash
         run: |
-          if [ "${{ github.event.inputs.authorisation }}" != "I AM AUTHORIZED" ]; then
+          if [ "$DAST_AUTHORIZATION" != "I AM AUTHORIZED" ]; then
             echo "Authorisation confirmation did not match required value."
             exit 2
           fi
 
       - name: Check out VibeSec
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -49,7 +52,7 @@ jobs:
         shell: bash
         run: |
           python3 scripts/dast/vibesec_dast.py \
-            --target "${{ github.event.inputs.target }}" \
+            --target "$DAST_TARGET" \
             --output dast-results \
             --time-budget 240
 
@@ -59,21 +62,25 @@ jobs:
         run: |
           mkdir -p dast-results/zap-work
           chmod 777 dast-results/zap-work
+          set +e
           docker run --rm \
             -v "$PWD/dast-results/zap-work:/zap/wrk/:rw" \
             ghcr.io/zaproxy/zaproxy:stable \
-            zap-baseline.py -t "${{ github.event.inputs.target }}" \
-            -J zap.json -w zap.md -r zap.html -m 2 -I || true
+            zap-baseline.py -t "$DAST_TARGET" \
+            -J zap.json -w zap.md -r zap.html -m 2 -I
+          zap_code=$?
+          set -e
+          python3 -c 'import json, pathlib, sys; p=pathlib.Path("dast-results/scan-state.json"); s=json.loads(p.read_text()) if p.exists() else {}; s["zap_exit_code"]=int(sys.argv[1]); p.write_text(json.dumps(s))' "$zap_code"
           cp dast-results/zap-work/zap.json dast-results/zap.json 2>/dev/null || true
           cp dast-results/zap-work/zap.md dast-results/zap.md 2>/dev/null || true
           cp dast-results/zap-work/zap.html dast-results/zap.html 2>/dev/null || true
 
       - name: Merge scanner evidence and regenerate reports
-        if: always()
+        if: always() && env.DAST_AUTHORIZATION == 'I AM AUTHORIZED'
         shell: bash
         run: |
           python3 scripts/dast/vibesec_dast.py \
-            --target "${{ github.event.inputs.target }}" \
+            --target "$DAST_TARGET" \
             --output dast-results \
             --report-only
 
